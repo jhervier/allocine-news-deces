@@ -526,11 +526,26 @@ function renderPhoto(){
   pctx.putImageData(d,0,0);
 }
 
-function bodyFont(){ return CFG.body.style+' '+CFG.body.weight+' '+CFG.body.size+'px '+CFG.body.stack; }
-function labelFont(){ return CFG.label.style+' '+CFG.label.weight+' '+CFG.label.size+'px '+CFG.label.stack; }
+/* k : facteur d'agrandissement (SS pour le dessin à ×4, 1 par défaut) */
+function bodyFont(k){ return CFG.body.style+' '+CFG.body.weight+' '+(CFG.body.size*(k||1))+'px '+CFG.body.stack; }
+function labelFont(k){ return CFG.label.style+' '+CFG.label.weight+' '+(CFG.label.size*(k||1))+'px '+CFG.label.stack; }
 
-/* largeur d'un texte avec l'approche (police courante de ctx) */
-function tw(t){ return ctx.measureText(t).width + t.length*CFG.body.track; }
+/* ---------- Texte dessiné à ×4 puis réduit ----------
+   Mesuré sur des exports réels (même visuel, 4 machines) : sur Mac, les lettres sortent plus
+   grasses (titre : traits de 7,7 px sous Windows, +0,7 px dans Chrome Mac, +0,4 px dans Safari)
+   et Safari cale chaque lettre sur le pixel entier (décalages jusqu'à 1,5 px). Ces écarts sont
+   d'une fraction de pixel au bord des lettres : en dessinant le texte 4 fois plus grand puis en
+   le réduisant par moyenne de blocs 4×4 (calcul en JavaScript, identique partout), ils sont
+   divisés par 4. Seul le bloc texte est agrandi (≈ 960 × 330 px → 3840 × 1320), jamais toute
+   l'image, et il n'est recalculé que si le texte ou les polices changent (pas au recadrage). */
+var SS = 4;
+var bigCv = document.createElement('canvas'), bigCx = bigCv.getContext('2d', { willReadFrequently: true });
+var txtCv = document.createElement('canvas'), txtCx = txtCv.getContext('2d');
+var txtKey = '', txtBox = null, fontGen = 0;   /* fontGen change quand une police finit de charger */
+
+/* largeur d'un texte avec l'approche, mesurée à ×4 puis ramenée à l'échelle 1
+   (Safari arrondit les avances au pixel : à ×4, l'arrondi ne pèse plus qu'¼ de pixel) */
+function tw(t){ return bigCx.measureText(t).width/SS + t.length*CFG.body.track; }
 function wrap(text, maxW){
   var words = text.split(' ').filter(Boolean), lines = [], cur = '';
   words.forEach(function(w){
@@ -562,25 +577,65 @@ function computeLines(name, age){
      coupent jamais, donc s'il faut une 3e ligne elle commence au moins par « de XX ans ». */
   var debut = (name.replace(/\s+/g,' ') + ' nous a quittés').toLocaleUpperCase('fr-FR');
   var fin = ('à' + NB + 'l’âge de' + NB + age + NB + 'ans').toLocaleUpperCase('fr-FR');
-  ctx.font = bodyFont();
-  ctx.fontKerning = 'normal';
+  bigCx.font = bodyFont(SS);
+  bigCx.fontKerning = 'normal';
   var maxW = CFG.right - CFG.left;
   var l1 = wrap(debut, maxW);
   var reste = l1.slice(1).join(' ');
   return [l1[0]].concat(wrap(reste ? reste + ' ' + fin : fin, maxW));
 }
 
+/* Titre « DISPARITION » + texte jaune, dessinés à ×4 dans bigCv puis réduits dans txtCv
+   (fond transparent). Renvoie la position de txtCv sur l'image. */
+function textLayer(lines){
+  var key = fontGen + '|' + lines.join('\n');
+  if (key === txtKey) return txtBox;
+  /* bloc : de la ligne du titre (60 px au-dessus de sa ligne de base, accents compris)
+     à la dernière ligne jaune (+30 px pour le bas des lettres), marges latérales pour l'italique */
+  var x0 = 60, x1 = 1020;
+  var y0 = CFG.firstBaseline - CFG.label.gap - 60;
+  var y1 = CFG.firstBaseline + (lines.length - 1)*CFG.body.pitch + 30;
+  var w = x1 - x0, h = y1 - y0, bw = w*SS, bh = h*SS;
+  bigCv.width = bw; bigCv.height = bh;   /* remet aussi le contexte à zéro (police, couleur) */
+  var g = bigCx;
+  g.textBaseline = 'alphabetic'; g.textAlign = 'left'; g.fontKerning = 'normal';
+  /* texte jaune : lettre par lettre pour l'approche, positions mesurées depuis le début de la ligne (crénage gardé) */
+  g.font = bodyFont(SS); g.fillStyle = CFG.yellow;
+  lines.forEach(function(l, i){
+    var y = (CFG.firstBaseline + i*CFG.body.pitch - y0)*SS;
+    for (var j=0;j<l.length;j++) g.fillText(l[j], (CFG.left - x0 + j*CFG.body.track)*SS + g.measureText(l.slice(0, j)).width, y);
+  });
+  g.font = labelFont(SS); g.fillStyle = '#fff';
+  g.fillText('DISPARITION', (CFG.label.left - x0)*SS, (CFG.firstBaseline - CFG.label.gap - y0)*SS);
+
+  /* réduction ÷4 : moyenne des 16 pixels de chaque bloc, couleurs pondérées par leur opacité */
+  var src = bigCx.getImageData(0, 0, bw, bh).data;
+  txtCv.width = w; txtCv.height = h;
+  var out = txtCx.createImageData(w, h), o = out.data, n = SS*SS, row = bw*4;
+  for (var y=0;y<h;y++){
+    for (var x=0;x<w;x++){
+      var a = 0, r = 0, gr = 0, bl = 0;
+      for (var dy=0;dy<SS;dy++){
+        var p = (y*SS + dy)*row + x*SS*4;
+        for (var dx=0;dx<SS;dx++, p+=4){
+          var al = src[p+3];
+          if (al){ a += al; r += src[p]*al; gr += src[p+1]*al; bl += src[p+2]*al; }
+        }
+      }
+      if (a){ var q = (y*w + x)*4; o[q] = r/a; o[q+1] = gr/a; o[q+2] = bl/a; o[q+3] = a/n; }   /* tableau « clamped » : arrondi au plus proche */
+    }
+  }
+  txtCx.putImageData(out, 0, 0);
+  bigCv.width = bigCv.height = 1;   /* libère la mémoire du grand canvas (≈ 20 Mo) */
+  bigCx.font = bodyFont(SS); bigCx.fontKerning = 'normal';   /* police de mesure pour tw() */
+  txtKey = key; txtBox = { x:x0, y:y0 };
+  return txtBox;
+}
+
 function drawText(){
   ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
-  var lines = computeLines($('name').value, $('age').value);
-  ctx.font = bodyFont();
-  ctx.fillStyle = CFG.yellow;
-  /* lettre par lettre pour l'approche, positions mesurées depuis le début de la ligne (crénage gardé) */
-  lines.forEach(function(l,i){ for (var j=0;j<l.length;j++) ctx.fillText(l[j], CFG.left + ctx.measureText(l.slice(0, j)).width + j*CFG.body.track, CFG.firstBaseline + i*CFG.body.pitch); });
-
-  ctx.font = labelFont();
-  ctx.fillStyle = '#fff';
-  ctx.fillText('DISPARITION', CFG.label.left, CFG.firstBaseline - CFG.label.gap);
+  var b = textLayer(computeLines($('name').value, $('age').value));
+  ctx.drawImage(txtCv, b.x, b.y);   /* décalage entier, sans mise à l'échelle : pixels recopiés tels quels */
 
   /* copyright : lettre par lettre pour l'espacement */
   var c = copyText();
@@ -995,12 +1050,12 @@ function fontsThenRender(){
     document.fonts.load(bodyFont(), 'RJ MITTE NOUS A QUITTÉS 0123456789'),
     document.fonts.load(labelFont(), 'DISPARITION')
   ];
-  Promise.all(jobs).catch(function(){}).then(function(){ schedule(false); });
+  Promise.all(jobs).catch(function(){}).then(function(){ fontGen++; schedule(false); });   /* fontGen : redessine le texte avec la vraie police */
 }
 frame.onload = function(){ frameReady = true; schedule(false); };
 frame.src = FRAME_SRC;
 if (document.fonts){
-  document.fonts.addEventListener && document.fonts.addEventListener('loadingdone', function(){ schedule(false); });
+  document.fonts.addEventListener && document.fonts.addEventListener('loadingdone', function(){ fontGen++; schedule(false); });
   fontsThenRender();
 }
 syncSliderUI(); schedule(true);
@@ -1023,7 +1078,7 @@ if ('IntersectionObserver' in window){
   }, { threshold:[0, 0.35, 0.7, 1] }).observe($('wrap'));
 }
 
-window.__gen = { HQ:HQ, schedule:schedule, setPhoto:setPhoto, cv:cv };
+window.__gen = { HQ:HQ, schedule:schedule, setPhoto:setPhoto, cv:cv, CFG:CFG, textLayer:textLayer, computeLines:computeLines };
 })();
 </script>
 </body>
