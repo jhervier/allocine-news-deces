@@ -119,9 +119,7 @@ button svg{display:block;flex:0 0 auto}
 
 /* barre du haut */
 .top{max-width:1180px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:14px 0 16px}
-.top h1{white-space:nowrap;font:700 17px/1 var(--ui);letter-spacing:.06em;text-transform:uppercase;margin:0;display:flex;align-items:center;gap:10px}
-.top h1 i{width:8px;height:8px;border-radius:2px;background:var(--accent);display:block}
-.top .proj{margin-left:auto;display:flex;gap:2px;align-items:center}
+.top .proj{margin-left:-8px;display:flex;gap:2px;align-items:center}
 .top .status{flex-basis:100%;font-size:13px}
 .app{max-width:1180px;gap:28px}
 
@@ -242,7 +240,6 @@ details.fold>.reset,.reset{margin:10px 0 0;padding:4px 0;background:none;color:v
 }
 
 /* ouvert dans AC Visuels (cadre sous la barre « ‹ AC Visuels ») : le nom y est déjà, on ne le répète pas */
-.in-app .top h1{display:none}
 .in-app .top:not(:has(.proj)){display:none}
 .in-app body{padding-top:12px}
 
@@ -258,7 +255,10 @@ details.fold>.reset,.reset{margin:10px 0 0;padding:4px 0;background:none;color:v
   <div class="mini-btns"><button type="button" class="up" id="miniUp" aria-label="Revenir au grand aperçu">↑ Agrandir</button></div>
 </div>
 <header class="top">
-  <h1><i></i>News décès</h1>
+  <div class="proj">
+    <button type="button" class="ghost" id="newProj" title="Repartir du modèle de départ (Ctrl+Z pour revenir)">Nouveau</button>
+  </div>
+  <div class="status" id="status3" role="status" aria-live="polite"></div>
 </header>
 
 <main class="app">
@@ -1079,6 +1079,218 @@ if ('IntersectionObserver' in window){
 }
 
 window.__gen = { HQ:HQ, schedule:schedule, setPhoto:setPhoto, cv:cv, CFG:CFG, textLayer:textLayer, computeLines:computeLines };
+
+/* ---------- Annuler / rétablir : Ctrl+Z et Ctrl+Maj+Z (50 actions), comme les autres statiques ----------
+   Ajouté avec la mémoire du dernier visuel : c'est le même état qui sert aux deux.
+   Un état = nom, âge, copyright, photo et curseurs (luminosité, contraste, zoom, position).
+   Une même saisie dans un champ, un même glisser ou une même série de coups de molette ne font
+   qu'une action. Le lien de la personne et le lien d'image gardent l'annulation normale du navigateur. */
+var UNDO = { fields:['name','age','copyr'], sliders:['bri','con','zoom','px','py'], exportIds:['copy','dlPng','dlJpg'] };
+var undoS = [], redoS = [], HMAX = 50, editKey = null, lastSt = null, checkQ = false, gestN = 0, wheelT = null, uniq = 0;
+function stOf(){
+  var t = {};
+  UNDO.fields.concat(UNDO.sliders).forEach(function(id){ t[id] = $(id).value; });
+  return { t:t, photo:photo };
+}
+function sameSt(a, b){
+  if (a.photo !== b.photo) return false;
+  for (var k in a.t) if (a.t[k] !== b.t[k]) return false;
+  return true;
+}
+/* à quelle action rattacher la modification en cours */
+function keyNow(){
+  if (gest || Object.keys(pts).length) return 'geste' + gestN;
+  if (wheelT) return 'molette';
+  var a = document.activeElement;
+  if (a && a.id && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return a.id;
+  return 'action' + (++uniq);
+}
+function check(){
+  checkQ = false;
+  var st = stOf();
+  if (!lastSt || sameSt(st, lastSt)){ lastSt = st; return; }
+  var k = keyNow();
+  if (k !== editKey){ undoS.push(lastSt); if (undoS.length > HMAX) undoS.shift(); redoS.length = 0; editKey = k; }
+  lastSt = st;
+}
+function queueCheck(){ if (!checkQ){ checkQ = true; Promise.resolve().then(check); } }
+/* tout redessin passe par schedule : on vérifie juste après */
+var scheduleSansHisto = schedule;
+schedule = function(p){ scheduleSansHisto(p); queueCheck(); };
+document.addEventListener('input', queueCheck);
+document.addEventListener('change', function(){ queueCheck(); Promise.resolve().then(function(){ editKey = null; }); });
+document.addEventListener('focusout', function(){ editKey = null; });
+cv.addEventListener('pointerdown', function(){ gestN++; }, true);   /* capture : avant le geste lui-même */
+cv.addEventListener('wheel', function(){
+  clearTimeout(wheelT); wheelT = setTimeout(function(){ wheelT = null; if (editKey === 'molette') editKey = null; }, 600);
+}, { capture:true, passive:true });
+function applySt(st){
+  UNDO.fields.forEach(function(id){
+    var el = $(id), v = st.t[id];
+    if (el.value === v) return;
+    el.value = v;
+    okText[id] = v;   /* valeur déjà validée : pas de refus au contrôle */
+    el.dispatchEvent(new Event('input', { bubbles:true }));   /* même chemin qu'une saisie */
+  });
+  if (st.photo !== photo){
+    photo = st.photo;
+    $('drop').hidden = !!photo; cv.classList.toggle('has-photo', !!photo);
+    UNDO.exportIds.forEach(function(id){ $(id).disabled = !photo; });
+  }
+  UNDO.sliders.forEach(function(id){ $(id).value = st.t[id]; });
+  syncSliderUI(); schedule(true);
+  lastSt = stOf(); editKey = null;
+}
+function blurField(){ var a = document.activeElement; if (a && a !== document.body && a.blur) a.blur(); }
+function undo(){
+  blurField(); check(); editKey = null;
+  if (!undoS.length){ warn('Rien à annuler.'); return; }
+  redoS.push(stOf()); applySt(undoS.pop());
+}
+function redo(){
+  blurField(); check(); editKey = null;
+  if (!redoS.length){ warn('Rien à rétablir.'); return; }
+  undoS.push(stOf()); applySt(redoS.pop());
+}
+document.addEventListener('keydown', function(e){
+  var k = (e.key || '').toLowerCase(), a = document.activeElement;
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || k !== 'z') return;
+  if (a && /^(look|url)$/.test(a.id)) return;
+  e.preventDefault();
+  if (e.shiftKey) redo(); else undo();
+}, true);
+lastSt = stOf();
+
+/* ---------- Mémoire du dernier visuel + bouton « Nouveau » (comme les carrousels) ----------
+   Le dernier état (textes, photo(s), recadrage, nom du fichier) est gardé dans ce navigateur
+   (IndexedDB, sur ce PC) et repris à l'ouverture de la page. Les photos sont gardées telles
+   qu'elles ont été chargées (fichier d'origine) ; celles qui viennent d'un lien ou d'une
+   conversion sont gardées en JPG 92 %. « Nouveau » remet le modèle de départ (Ctrl+Z pour revenir).
+   S'appuie sur l'état de l'annulation (stOf / applySt / sameSt) : rien d'autre à tenir à jour. */
+var MEMO_APP = 'AC_NEWS_DECES';
+var memoNameIds = ['fname','fsuf'].filter(function(id){ return !!$(id); });
+function memoNames(){ var o = {}; memoNameIds.forEach(function(id){ o[id] = $(id).value; }); return o; }
+function memoSetNames(o){
+  memoNameIds.forEach(function(id){
+    var el = $(id); if (!o || typeof o[id] !== 'string' || el.value === o[id]) return;
+    el.value = o[id]; el.dispatchEvent(new Event('input', { bubbles:true }));   /* met à jour l'aperçu du nom */
+  });
+}
+var memoStart = stOf(), memoNames0 = memoNames();
+/* signature de la forme de l'état : une mémoire d'une ancienne version de la page n'est pas reprise */
+var MEMO_SIG = Object.keys(memoStart).join(',') + '|' + Object.keys(memoStart.t).join(',');
+function memoIsPic(v){ return v instanceof HTMLImageElement || v instanceof HTMLCanvasElement || (typeof ImageBitmap !== 'undefined' && v instanceof ImageBitmap); }
+var memoBlobs = new WeakMap();
+function memoPicBlob(im){
+  if (memoBlobs.has(im)) return memoBlobs.get(im);
+  var src = im.currentSrc || im.src || '';
+  var p = (/^(blob|data):/.test(src) ? fetch(src).then(function(r){ return r.blob(); }) : Promise.reject(new Error('src')))
+    .catch(function(){
+      return new Promise(function(res, rej){
+        var iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height, k = Math.min(1, 4096 / Math.max(iw, ih));
+        var c = document.createElement('canvas'); c.width = Math.max(1, Math.round(iw*k)); c.height = Math.max(1, Math.round(ih*k));
+        var g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
+        g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.drawImage(im, 0, 0, c.width, c.height);
+        try { c.toBlob(function(b){ b ? res(b) : rej(new Error('blob')); }, 'image/jpeg', 0.92); } catch(e){ rej(e); }
+      });
+    });
+  memoBlobs.set(im, p); return p;
+}
+function memoPack(st){
+  var jobs = [];
+  function walk(v){
+    if (memoIsPic(v)){ var o = { pic:null }; jobs.push(memoPicBlob(v).then(function(b){ o.pic = b; }, function(){})); return o; }
+    if (!v || typeof v !== 'object') return v;
+    var r = Array.isArray(v) ? [] : {};
+    for (var k in v) r[k] = walk(v[k]);
+    return r;
+  }
+  var out = walk(st);
+  return Promise.all(jobs).then(function(){ return out; });
+}
+function memoUnpack(st){
+  var jobs = [];
+  function walk(v){
+    if (!v || typeof v !== 'object') return v;
+    if ('pic' in v && Object.keys(v).length === 1){
+      var box = { im:null };
+      if (v.pic) jobs.push(new Promise(function(res){
+        var im = new Image();
+        im.onload = function(){ memoBlobs.set(im, Promise.resolve(v.pic)); box.im = im; res(); };
+        im.onerror = function(){ res(); };
+        im.src = URL.createObjectURL(v.pic);
+      }));
+      return box;
+    }
+    var r = Array.isArray(v) ? [] : {};
+    for (var k in v) r[k] = walk(v[k]);
+    return r;
+  }
+  function fix(v){   /* remplace les boîtes { im } par les images chargées */
+    if (!v || typeof v !== 'object') return v;
+    if ('im' in v && Object.keys(v).length === 1) return v.im;
+    for (var k in v) v[k] = fix(v[k]);
+    return v;
+  }
+  var out = walk(st);
+  return Promise.all(jobs).then(function(){ return fix(out); });
+}
+function memoDb(){
+  return new Promise(function(res, rej){
+    try {
+      var r = indexedDB.open(MEMO_APP, 1);
+      r.onupgradeneeded = function(){ r.result.createObjectStore('s'); };
+      r.onsuccess = function(){ res(r.result); }; r.onerror = function(){ rej(r.error); };
+    } catch(e){ rej(e); }
+  });
+}
+function memoDo(mode, fn){
+  return memoDb().then(function(d){ return new Promise(function(res, rej){
+    var t = d.transaction('s', mode), q = fn(t.objectStore('s'));
+    t.oncomplete = function(){ res(q && q.result); }; t.onerror = function(){ rej(t.error); };
+  }); });
+}
+/* sauvegarde automatique, 1 s après la dernière modification, seulement si quelque chose a changé */
+var memoRestoring = true, memoT = null, memoLast = null;
+function memoSame(a, b){
+  if (!a || !b || !sameSt(a.st, b.st)) return false;
+  for (var k in a.names) if (a.names[k] !== b.names[k]) return false;
+  return true;
+}
+function memoQueue(){
+  if (memoRestoring) return;
+  clearTimeout(memoT);
+  memoT = setTimeout(function(){
+    var now = { st:stOf(), names:memoNames() };
+    if (memoSame(now, memoLast)) return;
+    memoLast = now;
+    memoPack(now.st).then(function(p){
+      return memoDo('readwrite', function(s){ return s.put({ app:MEMO_APP, sig:MEMO_SIG, st:p, names:now.names }, 'last'); });
+    }).catch(function(){});
+  }, 1000);
+}
+var scheduleSansMemo = schedule;
+schedule = function(p){ scheduleSansMemo(p); memoQueue(); };
+memoNameIds.forEach(function(id){ $(id).addEventListener('input', memoQueue); });
+var memoSayT = null;
+function memoSay(msg){ say(msg, 'ok', 'status3'); clearTimeout(memoSayT); memoSayT = setTimeout(function(){ say('', '', 'status3'); }, 6000); }
+/* « Nouveau » : remet le modèle de départ (textes, sans photo) ; Ctrl+Z pour revenir en arrière */
+$('newProj').addEventListener('click', function(){
+  blurField(); check(); editKey = null;
+  undoS.push(stOf()); if (undoS.length > HMAX) undoS.shift(); redoS.length = 0;
+  applySt(memoStart); memoSetNames(memoNames0);
+  memoSay('Nouveau visuel. Ctrl+Z pour revenir en arrière.');
+});
+/* reprend le travail laissé dans ce navigateur */
+memoDo('readonly', function(s){ return s.get('last'); }).then(function(d){
+  if (!d || d.app !== MEMO_APP || d.sig !== MEMO_SIG || !d.st) return;
+  return memoUnpack(d.st).then(function(st){
+    applySt(st); memoSetNames(d.names);
+    undoS.length = 0; redoS.length = 0; lastSt = stOf(); editKey = null;
+    memoLast = { st:stOf(), names:memoNames() };
+    memoSay('Travail précédent retrouvé. « Nouveau » pour repartir du modèle.');
+  });
+}).catch(function(){}).then(function(){ memoRestoring = false; });
 })();
 </script>
 </body>
